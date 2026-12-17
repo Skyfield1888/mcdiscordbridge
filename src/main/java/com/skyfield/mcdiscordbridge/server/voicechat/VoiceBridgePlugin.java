@@ -8,12 +8,13 @@ import de.maxhenkel.voicechat.api.audiochannel.AudioPlayer;
 import de.maxhenkel.voicechat.api.audiochannel.StaticAudioChannel;
 import de.maxhenkel.voicechat.api.events.*;
 import de.maxhenkel.voicechat.api.opus.OpusEncoder;
-import de.maxhenkel.voicechat.api.packets.MicrophonePacket;
+
 
 import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+
 
 @ForgeVoicechatPlugin
 public class VoiceBridgePlugin implements VoicechatPlugin {
@@ -31,7 +32,7 @@ public class VoiceBridgePlugin implements VoicechatPlugin {
 
     // Discord -> Minecraft: decoded PCM buffer + channel it gets played on
     private DiscordToMinecraftAudioSink discordSink;
-    private OpusDecoder discordDecoder; // 48kHz stereo, matches Discord's voice format
+    private volatile boolean decoderAvailable;
     private StaticAudioChannel discordChannel;
     private AudioPlayer discordAudioPlayer;
 
@@ -81,15 +82,15 @@ public class VoiceBridgePlugin implements VoicechatPlugin {
                 .setType(Group.Type.OPEN)
                 .build();
 
-        // Discord -> Minecraft playback setup
-        discordSink = new DiscordToMinecraftAudioSink();
+        voiceMixer = new MinecraftVoiceMixer(serverApi);
+        voiceMixer.setProvider(audioProvider);
 
-        try {
-            discordDecoder = new OpusDecoder(48000, 2); // 48kHz, stereo — matches Discord's voice format
-        } catch (IOException | UnknownPlatformException e) {
-            McDiscordBridge.LOGGER.error("[McDiscordBridge] Failed to load opus4j native decoder: " + e.getMessage());
-            discordDecoder = null; // Discord -> Minecraft audio will be disabled, but the rest of the bridge still works
-        }
+        // Discord -> Minecraft playback setup
+        discordSink = new DiscordToMinecraftAudioSink(this::newDiscordDecoder);
+
+        OpusDecoder probe = newDiscordDecoder(); // check the native library loads
+        decoderAvailable = probe != null;
+        if (probe != null) probe.close();
 
         UUID channelId = UUID.randomUUID();
         discordChannel = serverApi.createStaticAudioChannel(channelId);
@@ -104,14 +105,18 @@ public class VoiceBridgePlugin implements VoicechatPlugin {
     }
 
     private void onServerStopped(VoicechatServerStoppedEvent event) {
+        if (voiceMixer != null) {
+            voiceMixer.close();
+            voiceMixer = null;
+        }
         if (discordAudioPlayer != null) {
             discordAudioPlayer.stopPlaying();
             discordAudioPlayer = null;
         }
-        if (discordDecoder != null) {
-            discordDecoder.close();
-            discordDecoder = null;
+        if (discordSink != null) {
+            discordSink.close();
         }
+        decoderAvailable = false;
         discordChannel = null;
         discordSink = null;
         activeConnections.clear();
@@ -142,33 +147,38 @@ public class VoiceBridgePlugin implements VoicechatPlugin {
     }
 
     private void onMicrophonePacket(MicrophonePacketEvent event) {
-        if (audioProvider == null || globalGroup == null) return;
+        if (voiceMixer == null || globalGroup == null) return;
 
-        // Only forward packets from players who are in the global group
         VoicechatConnection sender = event.getSenderConnection();
         if (sender == null) return;
         Group senderGroup = sender.getGroup();
         if (senderGroup == null || !senderGroup.getId().equals(globalGroup.getId())) return;
 
-        MicrophonePacket packet = event.getPacket();
-        byte[] opusData = packet.getOpusEncodedData();
-        if (opusData != null && opusData.length > 0) {
-            audioProvider.queueOpusPacket(opusData);
-        }
+        voiceMixer.onPacket(sender.getPlayer().getUuid(), event.getPacket().getOpusEncodedData());
     }
 
     // --- Called by DiscordBotManager ---
 
     public void setAudioProvider(VoiceBridgeAudioProvider provider) {
         this.audioProvider = provider;
+        if (voiceMixer != null) voiceMixer.setProvider(provider);
     }
 
     public DiscordToMinecraftAudioSink getDiscordSink() {
         return discordSink;
     }
 
-    public OpusDecoder getDiscordDecoder() {
-        return discordDecoder;
+    public boolean isDiscordDecoderAvailable() {
+        return decoderAvailable;
+    }
+
+    private OpusDecoder newDiscordDecoder() {
+        try {
+            return new OpusDecoder(48000, 2); // 48kHz stereo, matches Discord's voice format
+        } catch (IOException | UnknownPlatformException e) {
+            McDiscordBridge.LOGGER.error("[McDiscordBridge] Failed to load opus4j native decoder: " + e.getMessage());
+            return null;
+        }
     }
 
     public VoicechatServerApi getServerApi() {
@@ -178,4 +188,6 @@ public class VoiceBridgePlugin implements VoicechatPlugin {
     public Group getGlobalGroup() {
         return globalGroup;
     }
+
+    private MinecraftVoiceMixer voiceMixer;
 }

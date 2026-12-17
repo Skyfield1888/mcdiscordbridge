@@ -23,7 +23,6 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.UUID;
 
-@EventBusSubscriber(modid = McDiscordBridge.MODID, value = Dist.CLIENT)
 public final class ScreenshotClientHandler {
 
     private static final int MAX_BYTES = 9_000_000;

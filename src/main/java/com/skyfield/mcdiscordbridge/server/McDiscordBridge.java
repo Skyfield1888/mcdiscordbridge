@@ -2,6 +2,7 @@ package com.skyfield.mcdiscordbridge.server;
 
 import com.skyfield.mcdiscordbridge.client.emoji.ClientChatHandler;
 import com.skyfield.mcdiscordbridge.client.emoji.ClientTextureCache;
+import com.skyfield.mcdiscordbridge.server.discord.WebhookManager;
 import com.skyfield.mcdiscordbridge.server.emoji.EmojiServerManager;
 import com.skyfield.mcdiscordbridge.server.network.*;
 import com.skyfield.mcdiscordbridge.server.discord.DiscordBotManager;
@@ -18,6 +19,9 @@ import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.slf4j.Logger;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.network.chat.Component;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.mojang.logging.LogUtils;
 
@@ -36,8 +40,8 @@ import java.util.UUID;
 public class McDiscordBridge {
     public static final String MODID = "mcdiscordbridge";
     public static final Logger LOGGER = LogUtils.getLogger();
-
-     private static DiscordBotManager discordBotManager;
+    private static final AtomicBoolean RELOADING = new AtomicBoolean(false);
+    private static DiscordBotManager discordBotManager;
 
     public McDiscordBridge(IEventBus modEventBus, ModContainer modContainer) {
         modEventBus.addListener(this::commonSetup);
@@ -50,7 +54,7 @@ public class McDiscordBridge {
     }
 
     private void registerPayloads(net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar(MODID).versioned("1");
+        var registrar = event.registrar(MODID).versioned("1").optional();
 
         registrar.playToClient(
                 DiscordChatPayload.TYPE,
@@ -111,6 +115,7 @@ public class McDiscordBridge {
             return;
         }
         EmojiServerManager.init();
+        WebhookManager.init();
         Thread botThread = new Thread(() -> {
             try {
                 String voiceChannelId = Config.VOICE_CHANNEL_ID.get();
@@ -163,7 +168,16 @@ public class McDiscordBridge {
                 }
             }
 
-            discordBotManager.sendMessageToDiscord("<**" + playerName + "**> " + processedMessage);
+            final DiscordBotManager bot = discordBotManager;
+            final String finalMessage = processedMessage;
+            Runnable plainFallback = () ->
+                    bot.sendMessageToDiscord("<**" + playerName + "**> " + finalMessage);
+
+            if (WebhookManager.isEnabled()) {
+                WebhookManager.sendAsPlayer(event.getPlayer().getUUID(), playerName, finalMessage, plainFallback);
+            } else {
+                plainFallback.run();
+            }
         }
     }
 
@@ -240,6 +254,90 @@ public class McDiscordBridge {
                                 })
                         )
         );
+        dispatcher.register(
+                net.minecraft.commands.Commands.literal("mcdcbridge")
+                        .then(net.minecraft.commands.Commands.literal("unlink")
+                                .executes(ctx -> {
+                                    ServerPlayer player = ctx.getSource().getPlayerOrException();
+                                    boolean removed = LinkManager.unlinkMinecraft(player.getUUID());
+                                    player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                                            removed
+                                                    ? "§a[McDiscordBridge]§r Your Discord account has been unlinked."
+                                                    : "§c[McDiscordBridge]§r You aren't linked to a Discord account."));
+                                    return 1;
+                                })
+                        )
+        );
+        dispatcher.register(
+                net.minecraft.commands.Commands.literal("mcdcbridge")
+                        .then(net.minecraft.commands.Commands.literal("reload")
+                                .requires(src -> src.hasPermission(2))
+                                .executes(ctx -> {
+                                    CommandSourceStack source = ctx.getSource();
+
+                                    if (!RELOADING.compareAndSet(false, true)) {
+                                        source.sendFailure(Component.literal("[McDiscordBridge] A reload is already in progress."));
+                                        return 0;
+                                    }
+
+                                    // Read config on the server thread, then do the slow work off it
+                                    String token = Config.TOKEN.get();
+                                    String channelId = Config.CHANNEL_ID.get();
+                                    String voiceChannelId = Config.VOICE_CHANNEL_ID.get();
+
+                                    if (token.equals("Bot_Token")) {
+                                        RELOADING.set(false);
+                                        source.sendFailure(Component.literal("[McDiscordBridge] No valid Discord token in config. Bot will not start."));
+                                        return 0;
+                                    }
+                                    if (channelId.equals("000000000000000000")) {
+                                        RELOADING.set(false);
+                                        source.sendFailure(Component.literal("[McDiscordBridge] Invalid Discord channel ID in config. Bot will not start."));
+                                        return 0;
+                                    }
+
+                                    MinecraftServer server = source.getServer();
+                                    source.sendSuccess(() -> Component.literal("§a[McDiscordBridge]§r Reloading..."), false);
+
+                                    Thread t = new Thread(() -> {
+                                        boolean ok = false;
+                                        try {
+                                            DiscordBotManager old = discordBotManager;
+                                            discordBotManager = null;
+                                            if (old != null) {
+                                                LOGGER.info("[McDiscordBridge] Reloading - shutting down Discord bot.");
+                                                try { old.shutdown(); } catch (Exception e) { LOGGER.warn("Error during shutdown: " + e.getMessage()); }
+                                            }
+
+                                            WebhookManager.init(); // re-read webhooks.json
+
+                                            DiscordBotManager bot = new DiscordBotManager(token, channelId, voiceChannelId);
+                                            discordBotManager = bot;
+                                            bot.start();
+                                            LOGGER.info("[McDiscordBridge] Discord bot started successfully.");
+                                            ok = true;
+                                        } catch (Exception e) {
+                                            LOGGER.error("Failed to start Discord bot", e);
+                                        } finally {
+                                            RELOADING.set(false);
+                                        }
+
+                                        final boolean success = ok;
+                                        server.execute(() -> {
+                                            if (success) {
+                                                source.sendSuccess(() -> Component.literal("§a[McDiscordBridge]§r Discord bot reloaded."), false);
+                                            } else {
+                                                source.sendFailure(Component.literal("[McDiscordBridge] Failed to start Discord bot! Check the log."));
+                                            }
+                                        });
+                                    }, "mcdiscordbridge-reload");
+                                    t.setContextClassLoader(McDiscordBridge.class.getClassLoader());
+                                    t.setDaemon(true);
+                                    t.start();
+                                    return 1;
+                                })
+                        )
+        );
     }
     public static void playNotifySound(ServerPlayer player) {
         player.connection.send(new ClientboundSoundPacket(
@@ -255,6 +353,9 @@ public class McDiscordBridge {
     public void onPlayerJoin(net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
             EmojiServerManager.sendKnownEmojiTo(player);
+            if (discordBotManager != null && WebhookManager.isEnabled()) {
+                WebhookManager.ensureWebhook(player.getUUID(), player.getName().getString());
+            }
         }
     }
 }

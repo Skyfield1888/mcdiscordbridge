@@ -1,13 +1,8 @@
 {
-  "itemGroup.mcdiscordbridge": "Example Mod Tab",
-  "block.mcdiscordbridge.example_block": "Example Block",
-  "item.mcdiscordbridge.example_item": "Example Item",
-
   "mcdiscordbridge.configuration.title": "McDiscordBridge Configs",
-  "mcdiscordbridge.configuration.section.mcdiscordbridge.common.toml": "McDiscordBridge Configs",
-  "mcdiscordbridge.configuration.section.mcdiscordbridge.common.toml.title": "McDiscordBridge Configs",
-  "mcdiscordbridge.configuration.items": "Item List",
-  "mcdiscordbridge.configuration.logDirtBlock": "Log Dirt Block",
-  "mcdiscordbridge.configuration.magicNumberIntroduction": "Magic Number Text",
-  "mcdiscordbridge.configuration.magicNumber": "Magic Number"
+  "mcdiscordbridge.configuration.token": "Bot Token",
+  "mcdiscordbridge.configuration.channel_id": "Chat Channel ID",
+  "mcdiscordbridge.configuration.voice_channel_id": "Voice Channel ID",
+  "mcdiscordbridge.configuration.use_webhooks": "Use Per-Player Webhooks",
+  "mcdiscordbridge.configuration.webhook_avatar_url": "Webhook Avatar URL"
 }

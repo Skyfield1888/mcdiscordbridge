@@ -21,5 +21,16 @@ public class Config {
             .comment("The ID of the Discord voice channel to bridge with Minecraft voice chat")
             .define("voice_channel_id", "000000000000000000");
 
+    public static final ModConfigSpec.BooleanValue USE_WEBHOOKS = BUILDER
+            .comment("--Webhooks--")
+            .comment("Send Minecraft chat through a per-player Discord webhook (player head as avatar, username as name).")
+            .comment("The bot needs the 'Manage Webhooks' permission in the chat channel.")
+            .comment("Discord allows max 15 webhooks per channel: players beyond that fall back to normal bot messages.")
+            .define("use_webhooks", false);
+
+    public static final ModConfigSpec.ConfigValue<String> WEBHOOK_AVATAR_URL = BUILDER
+            .comment("Avatar image URL used for webhooks. Placeholders: {uuid} and {name}")
+            .define("webhook_avatar_url", "https://mc-heads.net/avatar/{uuid}/128");
+
     static final ModConfigSpec SPEC = BUILDER.build();
 }

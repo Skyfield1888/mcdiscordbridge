@@ -5,10 +5,12 @@ import com.skyfield.mcdiscordbridge.server.discord.DiscordBotManager;
 import com.skyfield.mcdiscordbridge.server.network.ScreenshotChunkPacket;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import com.skyfield.mcdiscordbridge.server.discord.WebhookManager;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+
 
 public final class ScreenshotServerManager {
 
@@ -90,7 +92,15 @@ public final class ScreenshotServerManager {
         }
 
         LAST_SENT.put(playerId, now);
-        McDiscordBridge.getDiscordBotManager().sendScreenshot(player.getName().getString(), png);
+        String playerName = player.getName().getString();
+        DiscordBotManager botManager = McDiscordBridge.getDiscordBotManager();
+        if (WebhookManager.isEnabled()) {
+            // Falls back to the normal bot message if the webhook can't be used
+            WebhookManager.sendScreenshotAsPlayer(player.getUUID(), playerName, png,
+                    () -> botManager.sendScreenshot(playerName, png));
+        } else {
+            botManager.sendScreenshot(playerName, png);
+        }
         player.sendSystemMessage(Component.literal("§a[McDiscordBridge]§r Screenshot sent to Discord."));
     }
 }

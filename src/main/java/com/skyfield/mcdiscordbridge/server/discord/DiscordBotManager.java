@@ -3,12 +3,11 @@ package com.skyfield.mcdiscordbridge.server.discord;
 import com.skyfield.mcdiscordbridge.server.McDiscordBridge;
 import com.skyfield.mcdiscordbridge.server.emoji.EmojiKeys;
 import com.skyfield.mcdiscordbridge.server.emoji.EmojiServerManager;
-import com.skyfield.mcdiscordbridge.server.network.DiscordChatPayload;
+import com.skyfield.mcdiscordbridge.server.network.NetUtil;
 import com.skyfield.mcdiscordbridge.server.voicechat.DiscordAudioReceiver;
 import com.skyfield.mcdiscordbridge.server.voicechat.DiscordToMinecraftAudioSink;
 import com.skyfield.mcdiscordbridge.server.voicechat.VoiceBridgeAudioProvider;
 import com.skyfield.mcdiscordbridge.server.voicechat.VoiceBridgePlugin;
-import de.maxhenkel.opus4j.OpusDecoder;
 import discord4j.common.util.Snowflake;
 import discord4j.core.DiscordClientBuilder;
 import discord4j.core.GatewayDiscordClient;
@@ -33,6 +32,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import reactor.core.publisher.Mono;
 import discord4j.core.spec.MessageCreateFields;
+import discord4j.rest.util.AllowedMentions;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.*;
@@ -110,14 +111,22 @@ public class DiscordBotManager {
     }
 
     private void joinVoiceChannel() {
-        DiscordToMinecraftAudioSink sink = VoiceBridgePlugin.INSTANCE.getDiscordSink();
-        OpusDecoder decoder = VoiceBridgePlugin.INSTANCE.getDiscordDecoder();
+        joinVoiceChannel(0);
+    }
 
-        if (sink == null || decoder == null) {
+    private void joinVoiceChannel(int attempt) {
+        VoiceBridgePlugin plugin = VoiceBridgePlugin.INSTANCE;
+        DiscordToMinecraftAudioSink sink = plugin == null ? null : plugin.getDiscordSink();
+
+        if (sink == null || !plugin.isDiscordDecoderAvailable()) {
+            if (attempt >= 30) {
+                McDiscordBridge.LOGGER.error("[McDiscordBridge] Voice chat never became ready, giving up on voice bridging.");
+                return;
+            }
             McDiscordBridge.LOGGER.warn("[McDiscordBridge] Voice chat not ready yet, retrying in 1s...");
             new Thread(() -> {
                 try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
-                joinVoiceChannel();
+                joinVoiceChannel(attempt + 1);
             }, "mcdiscordbridge-voice-retry").start();
             return;
         }
@@ -135,7 +144,7 @@ public class DiscordBotManager {
 
             vc.join(AudioChannelJoinSpec.builder()
                     .provider(audioProvider)
-                    .receiver(new DiscordAudioReceiver(sink, decoder))
+                    .receiver(new DiscordAudioReceiver(sink))
                     .selfDeaf(false)
                     .ipDiscoveryTimeout(Duration.ofSeconds(20))
                     .timeout(Duration.ofSeconds(60))
@@ -155,10 +164,8 @@ public class DiscordBotManager {
     }
 
     private void setupMessageListeners() {
-        long applicationId = client.getRestClient().getApplicationId().block();
-
         client.on(MessageCreateEvent.class)
-                .flatMap(event -> {
+                .concatMap(event -> Mono.defer(() -> {
                     if (!event.getMessage().getChannelId().asString().equals(channelId))
                         return Mono.empty();
                     if (event.getMessage().getAuthor().isEmpty()
@@ -279,19 +286,18 @@ public class DiscordBotManager {
                                         "<@" + discordId + ">", "§9@" + displayName + " ");
                             }
 
-                            net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(
-                                    player, new DiscordChatPayload(author, processedMessage));
+                            NetUtil.sendChat(player, author, processedMessage);
                         }
                     }
                     return Mono.empty();
-                }).subscribe();
+                }).subscribeOn(Schedulers.boundedElastic())).subscribe();
 
         // Handles the common case where a message is *just* a GIF/Tenor/Giphy link:
         // Discord doesn't attach the embed at create time, it fires this event a moment
         // later once its own crawler has fetched the preview. Since Minecraft chat lines
         // can't be edited in place, we send a small follow-up line carrying just the gif.
         client.on(MessageUpdateEvent.class)
-                .flatMap(event -> {
+                .concatMap(event -> Mono.defer(() -> {
                     if (!event.getChannelId().asString().equals(channelId)) return Mono.empty();
                     if (!event.isEmbedsChanged()) return Mono.empty();
 
@@ -334,8 +340,7 @@ public class DiscordBotManager {
                                 MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
                                 if (server == null) return;
                                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                                    net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(
-                                            player, new DiscordChatPayload(author, gifTokens.toString()));
+                                    NetUtil.sendChat(player, author, gifTokens.toString());
                                 }
                             })
                             .onErrorResume(e -> {
@@ -344,7 +349,7 @@ public class DiscordBotManager {
                                 return Mono.empty();
                             })
                             .then();
-                }).subscribe();
+                }).subscribeOn(Schedulers.boundedElastic())).subscribe();
     }
 
     /** Same display-name resolution used for both fresh messages and delayed-embed
@@ -434,30 +439,60 @@ public class DiscordBotManager {
                         .build())
                 .build();
 
+        ApplicationCommandRequest unlinkCmd = ApplicationCommandRequest.builder()
+                .name("unlink")
+                .description("Unlink your Discord account from Minecraft")
+                .build();
+
         client.getRestClient().getApplicationService()
                 .createGlobalApplicationCommand(applicationId, linkCmd)
                 .subscribe();
+        client.getRestClient().getApplicationService()
+                .createGlobalApplicationCommand(applicationId, unlinkCmd)
+                .subscribe();
 
         client.on(ChatInputInteractionEvent.class, event -> {
-            if (!event.getCommandName().equals("link")) return Mono.empty();
             String discordId = event.getInteraction().getUser().getId().asString();
-            String code = event.getOption("code")
-                    .flatMap(opt -> opt.getValue().map(v -> v.asString())).orElse("");
-            if (LinkManager.isDiscordLinked(discordId))
-                return event.reply("❌ You already linked a Minecraft account.").withEphemeral(true);
-            boolean success = LinkManager.verifyCode(discordId, code);
-            return success
-                    ? event.reply("✅ Successfully linked!")
-                    : event.reply("❌ Invalid or expired code.").withEphemeral(true);
+
+            if (event.getCommandName().equals("link")) {
+                String code = event.getOption("code")
+                        .flatMap(opt -> opt.getValue().map(v -> v.asString())).orElse("");
+                if (LinkManager.isDiscordLinked(discordId))
+                    return event.reply("❌ You already linked a Minecraft account. Use /unlink first.").withEphemeral(true);
+                boolean success = LinkManager.verifyCode(discordId, code);
+                return success
+                        ? event.reply("✅ Successfully linked!")
+                        : event.reply("❌ Invalid or expired code.").withEphemeral(true);
+            }
+
+            if (event.getCommandName().equals("unlink")) {
+                boolean removed = LinkManager.unlinkDiscord(discordId);
+                return event.reply(removed
+                                ? "✅ Your Minecraft account has been unlinked."
+                                : "❌ You don't have a linked Minecraft account.")
+                        .withEphemeral(true);
+            }
+
+            return Mono.empty();
         }).subscribe();
     }
 
     public void sendMessageToDiscord(String content) {
         if (targetChannel == null || client == null) return;
 
-        targetChannel.createMessage(content)
+        // Belt and braces: break @everyone/@here even if allowedMentions were ever changed
+        String safe = content.replace("@everyone", "@\u200Beveryone")
+                .replace("@here", "@\u200Bhere");
+
+        targetChannel.createMessage(MessageCreateSpec.builder()
+                        .content(safe)
+                        // only user pings (our generated <@id>), never roles/@everyone
+                        .allowedMentions(AllowedMentions.builder()
+                                .parseType(AllowedMentions.Type.USER)
+                                .build())
+                        .build())
                 .subscribe(
-                        message -> { /* sent successfully, nothing else to do */ },
+                        message -> { },
                         error -> McDiscordBridge.LOGGER.error(
                                 "[McDiscordBridge] Failed to send message to Discord: " + error.getMessage())
                 );

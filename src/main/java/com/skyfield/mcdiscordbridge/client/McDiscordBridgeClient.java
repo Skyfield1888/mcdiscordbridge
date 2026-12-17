@@ -18,6 +18,7 @@ import net.neoforged.neoforge.event.AddPackFindersEvent;
 public class McDiscordBridgeClient {
     public McDiscordBridgeClient(ModContainer container) {
         container.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.register(ScreenshotClientHandler.class);
     }
 
     @SubscribeEvent

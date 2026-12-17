@@ -4,9 +4,9 @@ import com.google.gson.Gson;
 import com.skyfield.mcdiscordbridge.server.McDiscordBridge;
 import com.skyfield.mcdiscordbridge.server.network.AnimatedEmojiAssetPacket;
 import com.skyfield.mcdiscordbridge.server.network.EmojiAssetPacket;
+import com.skyfield.mcdiscordbridge.server.network.NetUtil;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 
 import javax.imageio.ImageIO;
@@ -265,7 +265,7 @@ public final class EmojiServerManager {
             Path pngPath = CACHE_DIR.resolve(sanitizedKey + ".png");
             if (!Files.exists(pngPath)) return;
             byte[] png = Files.readAllBytes(pngPath);
-            PacketDistributor.sendToPlayer(player, new EmojiAssetPacket(sanitizedKey, png));
+            NetUtil.sendIfSupported(player, new EmojiAssetPacket(sanitizedKey, png));
         } else {
             List<byte[]> frames = new java.util.ArrayList<>(manifest.frameCount());
             for (int i = 0; i < manifest.frameCount(); i++) {
@@ -273,7 +273,7 @@ public final class EmojiServerManager {
                 if (!Files.exists(framePath)) return; // incomplete cache - skip rather than send partial
                 frames.add(Files.readAllBytes(framePath));
             }
-            PacketDistributor.sendToPlayer(player,
+            NetUtil.sendIfSupported(player,
                     new AnimatedEmojiAssetPacket(sanitizedKey, frames, manifest.frameDuration()));
         }
     }
@@ -282,7 +282,7 @@ public final class EmojiServerManager {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            PacketDistributor.sendToPlayer(player, packet);
+            NetUtil.sendIfSupported(player, packet);
         }
     }
 
@@ -290,7 +290,7 @@ public final class EmojiServerManager {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            PacketDistributor.sendToPlayer(player, packet);
+            NetUtil.sendIfSupported(player, packet);
         }
     }
 
